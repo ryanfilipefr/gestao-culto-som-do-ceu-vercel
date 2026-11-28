@@ -1073,3 +1073,5 @@ footer strong {
     padding: 0;
   }
 }
+
+.workspace-picker { max-width: 22rem; margin-bottom: 1rem; }

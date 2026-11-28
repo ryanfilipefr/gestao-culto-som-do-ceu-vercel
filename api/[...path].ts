@@ -22,53 +22,105 @@ function blank(date:string):Json{return {
  ceia:'',kids:'',danca:'',preM:'',preN:'',obs:'',escala:{},telefones:{},funcoesExtras:[],
  musicas:{},duracoes:{},feito:{},letras:{},avisos:{},semana:{}
 };}
-async function memberFor(uid:string,email:string,name:string){
+const WORKSPACE_ID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PAGE_SIZE=100;
+// Limit JSON bytes as well as rows so future pages stay below serverless response limits.
+const PAGE_DOC_BYTES=2_000_000;
+const DATE=/^\d{4}-\d{2}-\d{2}$/;
+function validDate(value:string){
+ if(!DATE.test(value))return false;
+ const day=new Date(value+'T12:00:00Z');
+ return !Number.isNaN(day.getTime())&&day.toISOString().slice(0,10)===value;
+}
+type Membership={workspace_id:string; role:string; joined_at:string; workspaces:{name:string}|null};
+async function membershipsFor(uid:string,email:string,name:string){
  if(!db)throw new Error('Banco indisponível');
- const {data:members,error:membershipError}=await db.from('memberships')
-  .select('workspace_id,role,joined_at').eq('user_id',uid).order('joined_at',{ascending:false});
- if(membershipError)throw membershipError;
- // Priorizamos espaço compartilhado quando a conta tiver convite, mantendo o pessoal intacto.
- const shared=members?.find(m=>m.workspace_id!==uid);
- if(shared)return shared;
- if(members?.length)return members[0];
- const {error:workspaceError}=await db.from('workspaces').upsert(
-  {id:uid,owner_id:uid,name:'Meu espaço privado'},{onConflict:'id',ignoreDuplicates:true});
- if(workspaceError)throw workspaceError;
- const {error:memberError}=await db.from('memberships').upsert(
-  {workspace_id:uid,user_id:uid,role:'owner',email,name,joined_at:new Date().toISOString()},
-  {onConflict:'workspace_id,user_id',ignoreDuplicates:true});
- if(memberError)throw memberError;
- const {error:configError}=await db.from('configs').upsert(
-  {workspace_id:uid,revision:1,document:{id:'main',rev:1,contatos:[],orientacoes:ORIENTACOES}},
-  {onConflict:'workspace_id',ignoreDuplicates:true});
- if(configError)throw configError;
- return {workspace_id:uid,role:'owner'};
+ const members:Membership[]=[];
+ let after='';
+ while(true){
+  let query=db.from('memberships').select('workspace_id,role,joined_at,workspaces(name)')
+   .eq('user_id',uid).order('workspace_id',{ascending:true}).limit(PAGE_SIZE);
+  if(after)query=query.gt('workspace_id',after);
+  const {data,error}=await query.returns<Membership[]>();
+  if(error)throw error;
+  if(!data?.length)break;
+  members.push(...data);
+  if(data.length<PAGE_SIZE)break;
+  after=data[data.length-1].workspace_id;
+ }
+ if(!members.some(m=>m.workspace_id===uid)){
+  const privateName='Meu espaço privado';
+  const {error:workspaceError}=await db.from('workspaces').upsert(
+   {id:uid,owner_id:uid,name:privateName},{onConflict:'id',ignoreDuplicates:true});
+  if(workspaceError)throw workspaceError;
+  const {error:configError}=await db.from('configs').upsert(
+   {workspace_id:uid,revision:1,document:{id:'main',rev:1,contatos:[],orientacoes:ORIENTACOES}},
+   {onConflict:'workspace_id',ignoreDuplicates:true});
+  if(configError)throw configError;
+  const {error:memberError}=await db.from('memberships').upsert(
+   {workspace_id:uid,user_id:uid,role:'owner',email,name},
+   {onConflict:'workspace_id,user_id',ignoreDuplicates:true});
+  if(memberError)throw memberError;
+  // Read the persisted role: a concurrent request may have inserted this row.
+  const {data,error}=await db.from('memberships').select('workspace_id,role,joined_at,workspaces(name)')
+   .eq('user_id',uid).eq('workspace_id',uid).single().returns<Membership>();
+  if(error)throw error;
+  members.push(data);
+ }
+ return members.sort((a,b)=> b.joined_at.localeCompare(a.joined_at) || a.workspace_id.localeCompare(b.workspace_id));
 }
 export default async function handler(req:VercelRequest,res:VercelResponse){
  res.setHeader('Cache-Control','private,no-store');
  if(!db||!auth)return fail(res,503,'Banco e autenticação pendentes de configuração no painel da Vercel.');
  try{
-  const route=(req.url||'').split('?')[0].replace(/^\/api\/?/,'').replace(/^index\/?/,'');
+  const requestUrl=new URL(req.url||'/', 'http://localhost');
+  const route=requestUrl.pathname.replace(/^\/api\/?/,'').replace(/^index\/?/,'');
   if(route==='_healthcheck'&&req.method==='GET')return res.json({status:'ok'});
   const bearer=String(req.headers.authorization||'').match(/^Bearer (.+)$/);
   if(!bearer)return fail(res,401,'Entre com o Google para continuar.');
   const {data:{user},error:tokenError}=await auth.auth.getUser(bearer[1]);
   if(tokenError||!user?.id||!user.email)return fail(res,401,'Sessão inválida ou expirada.');
   const name=String(user.user_metadata?.full_name||user.user_metadata?.name||user.email);
-  const member=await memberFor(user.id,user.email,name);
+  const chosen=requestUrl.searchParams.get('workspace');
+  if(chosen!==null&&!WORKSPACE_ID.test(chosen))return fail(res,400,'Espaço inválido.');
+  const members=await membershipsFor(user.id,user.email,name);
+  const member=chosen
+   ?members.find(m=>m.workspace_id===chosen.toLowerCase())
+   :members.find(m=>m.workspace_id!==user.id)||members[0];
+  if(!member)return fail(res,403,'Você não tem acesso a este espaço.');
   const wid=member.workspace_id;
   const admin=member.role==='owner'||member.role==='admin';
   const method=req.method,body=(req.body||{}) as Json;
-  if(route==='me'&&method==='GET')return res.json({user:{userId:user.id,email:user.email,name},role:{role:member.role},workspace:wid===user.id?'pessoal':'equipe'});
+  if(route==='me'&&method==='GET'){
+   const workspaceOf=(m:Membership)=>({id:m.workspace_id,isPersonal:m.workspace_id===user.id,
+    name:m.workspaces?.name||'Espaço compartilhado'});
+   return res.json({user:{userId:user.id,email:user.email,name},role:{role:member.role},
+    workspace:wid===user.id?'pessoal':'equipe',activeWorkspace:workspaceOf(member),workspaces:members.map(workspaceOf)});
+  }
   if(route==='setup'&&method==='POST')return res.json({ok:true});
   if(route==='state'&&method==='GET'){
+   const after=requestUrl.searchParams.get('after');
+   if(after!==null&&!validDate(after))return fail(res,400,'Data de consulta inválida.');
+   let query=db.from('cultos').select('date,document').eq('workspace_id',wid)
+    .order('date',{ascending:true}).limit(PAGE_SIZE);
+   if(after)query=query.gt('date',after);
    const [cultos,config]=await Promise.all([
-    db.from('cultos').select('document').eq('workspace_id',wid).order('date',{ascending:true}).limit(100),
-    db.from('configs').select('document').eq('workspace_id',wid).maybeSingle()
+    query,
+    after?null:db.from('configs').select('document').eq('workspace_id',wid).maybeSingle()
    ]);
-   if(cultos.error)throw cultos.error;if(config.error)throw config.error;
-   return res.json({cultos:(cultos.data||[]).map(x=>x.document),
-    config:config.data?.document||{id:'main',rev:1,contatos:[],orientacoes:ORIENTACOES}});
+   if(cultos.error)throw cultos.error;if(config?.error)throw config.error;
+   const rows=cultos.data||[];
+   let payloadBytes=0;
+   let count=0;
+   for(const row of rows){
+    const bytes=Buffer.byteLength(JSON.stringify(row.document),'utf8');
+    if(count&&payloadBytes+bytes>PAGE_DOC_BYTES)break;
+    payloadBytes+=bytes;
+    count++;
+   }
+   return res.json({cultos:rows.slice(0,count).map(x=>x.document),
+    nextCursor:count>0&&(count<rows.length||rows.length===PAGE_SIZE)?rows[count-1].date:null,
+    ...(after?{}:{config:config?.data?.document||{id:'main',rev:1,contatos:[],orientacoes:ORIENTACOES}})});
   }
   if(route==='cultos'&&method==='POST'){
    const date=String(body.data||'');
@@ -154,10 +206,13 @@ export default async function handler(req:VercelRequest,res:VercelResponse){
    const {error:joinError}=await db.from('memberships').upsert({
     workspace_id:invitation.workspace_id,user_id:user.id,role:invitation.role,
     email:user.email,name,joined_at:new Date().toISOString()
-   },{onConflict:'workspace_id,user_id'});
+   },{onConflict:'workspace_id,user_id',ignoreDuplicates:true});
    if(joinError)throw joinError;
+   const {data:joined,error:joinedError}=await db.from('memberships').select('role')
+    .eq('workspace_id',invitation.workspace_id).eq('user_id',user.id).single();
+   if(joinedError)throw joinedError;
    await db.from('invitations').delete().eq('token',token);
-   return res.json({role:{role:invitation.role}});
+   return res.json({role:{role:joined.role},workspaceId:invitation.workspace_id});
   }
   if(route==='ask'&&method==='POST'){
    const date=String(body.data||''),q=String(body.pergunta||'').trim().slice(0,400);

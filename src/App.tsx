@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, auth, invitesClient } from './platform';
+import { api, auth, getWorkspaceState, invitesClient, workspaceSelection } from './platform';
 import {
   CalendarDays,
   ListChecks,
@@ -30,6 +30,13 @@ import {
 } from 'lucide-react';
 
 type AnyObj = Record<string, any>;
+type Workspace = {id:string; name:string; isPersonal:boolean};
+function workspaceName(workspace:Workspace, available:Workspace[]){
+ if(workspace.isPersonal)return 'Meu espaço privado';
+ const custom=workspace.name==='Meu espaço privado'?'Espaço da equipe':workspace.name;
+ return available.filter(w=>!w.isPersonal&&w.name===workspace.name).length>1
+  ?custom+' ('+workspace.id.slice(0,8)+')':custom;
+}
 const ROLES = [
   ['gest', 'Gestão do culto'],
   ['lidvol', 'Líder dos voluntários'],
@@ -199,11 +206,8 @@ function nextSunday(date?: string) {
 function firstAvailableSunday(cultos: AnyObj[]) {
   const occupied = new Set(cultos.map(c => c.data));
   let day = nextSunday();
-  for (let index = 0; index < 520; index++) {
-    if (!occupied.has(day)) return day;
-    day = nextSunday(day);
-  }
-  throw new Error('Não há domingos disponíveis para criar mais cultos.');
+  while (occupied.has(day)) day = nextSunday(day);
+  return day;
 }
 function addMin(hhmm: string, delta: number) {
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(hhmm || '')) return '--:--';
@@ -348,9 +352,9 @@ function arrivalTime(c: AnyObj, turn: string) {
 function formatDirection(template: string, c: AnyObj, turn: string) {
   const arrival = arrivalTime(c, turn);
   return (template || '')
-    .replaceAll('{TURNO}', turn === 'm' ? 'manhã' : 'noite')
-    .replaceAll('{DATA}', formatDate(c.data))
-    .replaceAll('{CHEGADA}', arrival);
+    .replace(/\{TURNO\}/g, () => (turn === 'm' ? 'manhã' : 'noite'))
+    .replace(/\{DATA\}/g, () => formatDate(c.data))
+    .replace(/\{CHEGADA\}/g, () => arrival);
 }
 function buttonClass(active = false) {
   return active ? 'mini selected' : 'mini';
@@ -359,6 +363,8 @@ function buttonClass(active = false) {
 export default function App() {
   const [who, setWho] = useState<AnyObj | null>(null);
   const [role, setRole] = useState<string | null>(null);
+  const [workspace, setWorkspace] = useState<Workspace | null>(null);
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [initializing, setInitializing] = useState(true);
   const [accessBusy, setAccessBusy] = useState(false);
   const [accessFeedback, setAccessFeedback] = useState('');
@@ -417,11 +423,10 @@ export default function App() {
 
   const isAdmin = role === 'owner' || role === 'admin';
   const loadState = useCallback(
-    async (owner: boolean, preservedDate?: string) => {
+    async (owner: boolean, preservedDate?: string, canApply: () => boolean = () => true) => {
       if (owner) await api.post('/api/setup', {});
-      const response = await api.get('/api/state');
-      const cultos = (response.data.cultos || []) as AnyObj[];
-      const cfg = response.data.config;
+      const {cultos,config:cfg} = await getWorkspaceState();
+      if(!canApply())return;
       setData(cultos);
       setConfig(cfg);
       const requested = preservedDate || dateRef.current;
@@ -451,14 +456,26 @@ export default function App() {
         setWho(user);
         if (!user) return;
         if (invite) {
-          await api.post('/api/team/join', { code: invite });
-          invitesClient.clearPendingCode();
+          try {
+            const joined = await api.post('/api/team/join', { code: invite });
+            invitesClient.clearPendingCode();
+            if(joined.data.workspaceId)workspaceSelection.remember(joined.data.workspaceId);
+          } catch (e) {
+            if (active) setErrorText('Não foi possível aceitar o convite: ' + String((e as Error).message || e));
+          }
+          if (!active) return;
         }
         const me = await api.get('/api/me');
         if (!active) return;
         const r = me.data.role?.role || null;
-        setRole(r);
-        if (r) await loadState(r === 'owner');
+        setWorkspace(me.data.activeWorkspace);
+        setWorkspaces(me.data.workspaces);
+        if (r) {
+          // Pin every subsequent request to the displayed space, even if new invites arrive.
+          workspaceSelection.remember(me.data.activeWorkspace.id);
+          await loadState(r === 'owner');
+        }
+        if (active) setRole(r);
       } catch (e) {
         if (active)
           setErrorText(
@@ -475,14 +492,17 @@ export default function App() {
   }, [loadState]);
 
   useEffect(() => {
-    if (!role || dirty || cfgDirty) return;
+    if (!role || dirty || cfgDirty || busy) return;
+    let active=true, checking=false;
     const onFocus = () => {
-      void loadState(role === 'owner', date).catch(() => {});
+      if(checking)return;
+      checking=true;
+      void loadState(role === 'owner', date, () => active).catch(() => {}).finally(() => { checking=false; });
     };
     window.addEventListener('focus', onFocus);
     const periodic = window.setInterval(() => { if (document.visibilityState === 'visible') onFocus(); }, 90000);
-    return () => { window.removeEventListener('focus', onFocus); window.clearInterval(periodic); };
-  }, [role, dirty, cfgDirty, date, loadState]);
+    return () => { active=false; window.removeEventListener('focus', onFocus); window.clearInterval(periodic); };
+  }, [role, dirty, cfgDirty, date, busy, loadState]);
 
   const c = draft;
   const allPeople = useMemo(() => (c ? people(c) : []), [c]);
@@ -733,13 +753,23 @@ export default function App() {
       setAccessBusy(false);
     }
   }
+  async function enter() {
+    setErrorText('');
+    try {
+      await auth.signInWithRedirect();
+    } catch (e) {
+      setErrorText('Não foi possível entrar: ' + String((e as Error).message || e));
+    }
+  }
   function leave() {
     void auth.signOut().then(() => {
+      workspaceSelection.remember(null);
       setWho(null);
       setRole(null);
       setData([]);
       setDraft(null);
-    });
+      setErrorText('');
+    }).catch(e => setErrorText('Não foi possível sair: ' + String((e as Error).message || e)));
   }
   async function copyText(value: string) {
     try {
@@ -749,21 +779,36 @@ export default function App() {
       setNotice('Selecione e copie o texto manualmente.');
     }
   }
-  function downloadBackup() {
-    if (!isAdmin) return;
+  async function downloadBackup() {
+    if (!isAdmin || busy) return;
     if (dirty || cfgDirty) { setErrorText('Salve suas alterações antes de exportar o backup.'); return; }
     if (!window.confirm('O backup contém dados pessoais dos voluntários. Salve em um local privado e protegido. Continuar?')) return;
-    const payload = { version: 1, exportedAt: new Date().toISOString(), app: 'Gestão de Culto — Som do Céu', cultos: data, config };
-    const file = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(file);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'backup-gestao-de-culto-' + new Date().toISOString().slice(0, 10) + '.json';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
-    setNotice('Cópia de segurança gerada. Guarde o arquivo em local restrito.');
+    setBusy(true);
+    setErrorText('');
+    try {
+      const {cultos,config} = await getWorkspaceState();
+      const payload = { version: 1, exportedAt: new Date().toISOString(), app: 'Gestão de Culto — Som do Céu', cultos, config };
+      const file = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(file);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'backup-gestao-de-culto-' + new Date().toISOString().slice(0, 10) + '.json';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+      setNotice('Cópia de segurança gerada. Guarde o arquivo em local restrito.');
+    } catch (e) {
+      setErrorText('Não foi possível concluir o backup: '+String((e as Error).message || e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  function changeWorkspace(next:string) {
+    if(busy || next===workspace?.id)return;
+    if((dirty||cfgDirty) && !window.confirm('Trocar de espaço e descartar as alterações que ainda não foram salvas?'))return;
+    setBusy(true);
+    workspaceSelection.switchTo(next);
   }
   async function invite() {
     try {
@@ -852,10 +897,16 @@ export default function App() {
           {!who ? (
             <button
               className="primary wide"
-              onClick={() => void auth.signInWithRedirect()}
+              onClick={() => void enter()}
             >
               Entrar com minha conta <ChevronRight size={18} />
             </button>
+          ) : workspaceSelection.get()!==null ? (
+            <div className="empty-box">
+              <strong>Não foi possível abrir este espaço</strong>
+              <button className="primary wide" onClick={()=>workspaceSelection.switchTo(null)}>Voltar aos meus espaços</button>
+              <button onClick={leave} className="ghost">Sair da conta</button>
+            </div>
           ) : (
             <div className="empty-box">
               <ShieldCheck />
@@ -873,7 +924,7 @@ export default function App() {
           )}
           {errorText && <div className="error">{errorText}</div>}
           <small>
-            Acesso exclusivo à equipe autorizada da Igreja Som do Céu.
+            Sua conta abre um espaço privado. O espaço compartilhado da igreja exige convite.
           </small>
         </div>
       </div>
@@ -969,13 +1020,20 @@ export default function App() {
         </div>
       )}
       <main className="main">
+        {workspace && <div className="field no-print workspace-picker">
+          <label htmlFor="workspace-selector">Espaço de trabalho</label>
+          <select id="workspace-selector" value={workspace.id} disabled={busy}
+            onChange={e=>changeWorkspace(e.target.value)}>
+            {[...workspaces].sort((a,b)=>Number(b.isPersonal)-Number(a.isPersonal)).map(w=><option key={w.id} value={w.id}>{workspaceName(w,workspaces)}</option>)}
+          </select>
+        </div>}
         <div className="toolbar">
           <div>
             <div className="eyebrow">
               DOMINGO, {c ? formatDate(c.data).toUpperCase() : ''}
             </div>
             <h2>{NAV_TITLE[tab]}</h2>
-            <p className="muted">Igreja Som do Céu · Equipe de culto</p>
+            <p className="muted">{workspace && workspaceName(workspace,workspaces)}</p>
           </div>
           <div className="toolbar-actions">
             <select
@@ -1335,7 +1393,13 @@ export default function App() {
                   </div>
                   <button
                     className="secondary no-print"
-                    onClick={() => window.print()}
+                    onClick={() => {
+                      if (dirty) {
+                        setErrorText('Salve o culto antes de imprimir o roteiro.');
+                        return;
+                      }
+                      window.print();
+                    }}
                   >
                     <Printer size={16} /> Imprimir / salvar PDF
                   </button>
@@ -1893,7 +1957,7 @@ export default function App() {
                         <Send size={16} /> Enviar convite
                       </button>
                     </div>
-                    <div className="panel"><h3>Cópia de segurança</h3><p className="muted">Faça uma exportação JSON dos cultos, contatos e orientações. O arquivo contém dados privados da equipe.</p><div className="row-actions" style={{marginTop: 12}}><button className="secondary" onClick={downloadBackup}><Download size={16} /> Baixar backup</button></div></div>
+                    <div className="panel"><h3>Cópia de segurança</h3><p className="muted">Faça uma exportação JSON dos cultos, contatos e orientações. O arquivo contém dados privados da equipe.</p><div className="row-actions" style={{marginTop: 12}}><button className="secondary" onClick={() => void downloadBackup()} disabled={busy}><Download size={16} /> Baixar backup</button></div></div>
                     <div className="panel">
                       <h3>Integrantes com acesso</h3>
                       {team.map(member => (
