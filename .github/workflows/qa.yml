@@ -1,0 +1,25 @@
+name: QA pre-deploy
+on:
+  push:
+    branches: [melhorias-confirmacao-pdf]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-audit --no-fund
+      - run: npm run test
+      - run: npm run build
+      - run: npm run test:pdf
+      - uses: actions/upload-artifact@v4
+        with:
+          name: roteiro-exemplo
+          path: roteiro-exemplo.pdf
+          retention-days: 3
