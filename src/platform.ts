@@ -22,7 +22,7 @@ async function call(method:string,url:string,body?:any){
  if(!session?.access_token)throw Error('Entre com o Google.');
  const res=await fetch('/api/index?route='+encodeURIComponent(url.replace(/^\/api\//,'')),{method,headers:{Authorization:'Bearer '+session.access_token,...(body===undefined?{}:{'Content-Type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)})});
  const data=await res.json().catch(()=>({}));
- if(!res.ok)throw Error(data.error||data.message||'Falha de comunicação');
+ if(!res.ok)throw Object.assign(Error(data.error||data.message||'Falha de comunicação'),{status:res.status});
  return {data};
 }
 export const api={

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, auth, invitesClient } from './platform';
-import { assignments, ROLES, type Assignment } from './shared/assignments';
+import { assignments, ROLES, mergeConfirmationOnly, type Assignment } from './shared/assignments';
 import { createRoteiroPdf, type RoteiroDocument } from './pdf/roteiro';
 import {
   CalendarDays,
@@ -318,8 +318,6 @@ export default function App() {
   const [who, setWho] = useState<AnyObj | null>(null);
   const [role, setRole] = useState<string | null>(null);
   const [initializing, setInitializing] = useState(true);
-  const [accessBusy, setAccessBusy] = useState(false);
-  const [accessFeedback, setAccessFeedback] = useState('');
   const [errorText, setErrorText] = useState('');
   const [notice, setNotice] = useState('');
   const [data, setData] = useState<AnyObj[]>([]);
@@ -586,8 +584,19 @@ export default function App() {
     setBusy(true);
     setErrorText('');
     try {
-      const res = await api.put('/api/cultos/' + c.data, c);
-      const fresh = res.data;
+      let fresh: AnyObj;
+      try{
+        fresh=(await api.put('/api/cultos/' + c.data, c)).data;
+      }catch(error){
+        if((error as Error & {status?:number}).status!==409)throw error;
+        const baseline=data.find(it=>it.data===c.data);
+        const latest=(await api.get('/api/state')).data;
+        const remote=(latest.cultos||[]).find((it:AnyObj)=>it.data===c.data);
+        const merged=baseline&&remote?mergeConfirmationOnly(baseline,c,remote):null;
+        if(!merged)throw Error('Existe uma edição concorrente além das confirmações. Suas alterações continuam nesta tela; revise antes de recarregar.');
+        // Only auto-retry if the remote edit changed confirmations, not planning data.
+        fresh=(await api.put('/api/cultos/' + c.data, merged)).data;
+      }
       setData(all => all.map(it => (it.data === fresh.data ? fresh : it)));
       setDraft(structuredClone(fresh));
       setDirty(false);
@@ -761,7 +770,7 @@ export default function App() {
     const targetDate=c.data;
     try{
       setLinkBusy(p.key);setErrorText('');
-      const {data:link}=await api.post('/api/confirmations/link',{date:targetDate,key:p.key});
+      const {data:link}=await api.post('/api/confirmations/link',{date:targetDate,key:p.key,revision:c.rev,configRevision:config.rev});
       if(dateRef.current!==targetDate)return;
       const url=location.origin+location.pathname+'#confirmar='+encodeURIComponent(link.token);
       setShare({name:p.name,phone,email:mail,url,message:message+'\n\nConfirme sua participação aqui (não precisa fazer login):\n'+url});
@@ -771,19 +780,6 @@ export default function App() {
   async function login(){
     try{setErrorText('');await auth.signInWithRedirect();}
     catch(e){setErrorText('Não foi possível entrar: '+String((e as Error).message||e));}
-  }
-  async function requestAccess() {
-    if (!who || accessBusy) return;
-    setAccessBusy(true);
-    setAccessFeedback('');
-    try {
-      const res = await api.post('/api/access/request', {});
-      setAccessFeedback(res.data.alreadyMember ? 'Seu acesso já foi autorizado. Atualize a página.' : res.data.notified ? 'Solicitação registrada e enviada ao proprietário. O acesso será liberado somente após o convite.' : 'Solicitação registrada, mas o aviso por e-mail não foi confirmado. Entre com a conta proprietária para enviar o convite.');
-    } catch (e) {
-      setAccessFeedback('Não foi possível solicitar acesso: ' + String((e as Error).message || e));
-    } finally {
-      setAccessBusy(false);
-    }
   }
   function leave() {
     void auth.signOut().then(() => {
@@ -911,13 +907,9 @@ export default function App() {
           ) : (
             <div className="empty-box">
               <ShieldCheck />
-              <strong>Acesso aguardando convite</strong>
-              <p>
-                Você entrou como {who.email || who.name}. Solicite ao
-                responsável que convide este e-mail em Equipe.
-              </p>
-              <button onClick={() => void requestAccess()} className="primary wide" disabled={accessBusy}>{accessBusy ? 'Solicitando…' : 'Solicitar acesso ao proprietário'}</button>
-              {accessFeedback && <p className="access-feedback" role="status">{accessFeedback}</p>}
+              <strong>Não foi possível carregar seu espaço</strong>
+              <p>Você entrou como {who.email || who.name}. Não é necessário receber convite para usar seu espaço pessoal.</p>
+              <button onClick={()=>location.reload()} className="primary wide">Tentar novamente</button>
               <button onClick={leave} className="ghost">
                 Sair da conta
               </button>

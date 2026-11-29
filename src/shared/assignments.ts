@@ -36,3 +36,35 @@ export function signature(p:Assignment,contacts:unknown){
 }
 export function expiry(date:string){return new Date(date+'T23:59:59-03:00').toISOString();}
 export function response(v:unknown):'sim'|'nao'|''{return v==='sim'||v==='nao'?v:'';}
+
+/** Canonical equality ignores JSON object key order (Postgres JSONB may reorder keys). */
+function equal(a:unknown,b:unknown):boolean{
+ if(a===b)return true;
+ if(Array.isArray(a)||Array.isArray(b))return Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((v,i)=>equal(v,b[i]));
+ if(!a||!b||typeof a!=='object'||typeof b!=='object')return false;
+ const x=a as Data,y=b as Data;
+ const k=Object.keys(x).sort(),j=Object.keys(y).sort();
+ return k.length===j.length&&k.every((v,i)=>v===j[i]&&equal(x[v],y[v]));
+}
+/** Keep draft changes while merging newly arrived confirmations, but never overwrite a real edit conflict. */
+export function mergeConfirmationOnly(base:Data,draft:Data,remote:Data):Data|null{
+ if(base.data!==draft.data||base.data!==remote.data)return null;
+ const ignored=new Set(['avisos','rev','atualizado']);
+ for(const k of new Set([...Object.keys(base),...Object.keys(remote)])){
+  if(!ignored.has(k)&&!equal(base[k],remote[k]))return null;
+ }
+ const original=base.avisos||{},local=draft.avisos||{},latest=remote.avisos||{};
+ const avisos:Data={...latest};
+ for(const k of new Set([...Object.keys(original),...Object.keys(local)])){
+  if(equal(original[k],local[k]))continue;
+  if(!equal(original[k],latest[k])&&!equal(local[k],latest[k]))return null;
+  if(k in local)avisos[k]=local[k];else delete avisos[k];
+ }
+ return {...draft,avisos,rev:remote.rev,atualizado:remote.atualizado};
+}
+/** Drop confirmations if their saved assignment has been changed or removed. */
+export function reconcileConfirmations(previous:Data,next:Data):Data{
+ const old=new Map(assignments(previous).map(p=>[p.key,signature(p,[])]));
+ return Object.fromEntries(assignments(next).filter(p=>old.get(p.key)===signature(p,[])&&next.avisos?.[p.key])
+  .map(p=>[p.key,next.avisos[p.key]]));
+}

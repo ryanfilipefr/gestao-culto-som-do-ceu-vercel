@@ -24,3 +24,5 @@ Código recuperado da versão publicada no AppDeploy, sem importar dados pessoai
 - Roteiro: escolha manhã, noite ou ambos, baixe o PDF de execução em A4 ou abra para imprimir. Telefones, e-mails, estados administrativos e links não entram no PDF. Observações livres devem ser revisadas pelo gestor.
 - Testes locais: Node 22+, npm install, npm run test, npm run build, npm run test:pdf. Antes de publicar, testar a migração SQL, 2 contas, link válido/expirado/revogado, resposta e concorrência, fluxo de convites e PDF impresso no celular.
 - Sem publicação nesta etapa; Supabase, OAuth, dados antigos, e-mail/IA externos ainda precisam de configuração e homologação.
+
+- Ao salvar, alterações remotas somente de confirmação podem ser incorporadas ao rascunho sem perder o planejamento. Conflitos na mesma resposta ou outros campos permanecem explícitos, sem sobrescrita. Uma escala alterada perde a confirmação antiga da função modificada.

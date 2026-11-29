@@ -1,7 +1,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { createClient } from '@supabase/supabase-js';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
-import { getAssignment, signature, expiry, response } from '../src/shared/assignments';
+import { getAssignment, signature, expiry, response, reconcileConfirmations } from '../src/shared/assignments';
 
 type Json = Record<string, any>;
 const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '';
@@ -111,6 +111,7 @@ export default async function handler(req:VercelRequest,res:VercelResponse){
    ]);
    if(record.error)throw record.error;if(config.error)throw config.error;
    if(!record.data)return fail(res,404,'Culto não encontrado.');
+   if(Number(body.revision)!==Number(record.data.document.rev)||Number(body.configRevision)!==Number(config.data?.document?.rev))return fail(res,409,'A escala ou os contatos mudaram. Atualize antes de enviar o link.');
    const p=getAssignment(record.data.document,key);
    if(!p)return fail(res,404,'Pessoa não encontrada na escala salva.');
    const token=randomBytes(32).toString('hex');
@@ -159,7 +160,8 @@ export default async function handler(req:VercelRequest,res:VercelResponse){
    if(!sizeOk(body))return fail(res,400,'Culto muito grande.');
    if(Number(body.rev)!==Number(previous.revision))return fail(res,409,'O culto foi alterado por outra pessoa. Recarregue.');
    const fields=Object.fromEntries(CULTO_KEYS.filter(k=>k in body).map(k=>[k,body[k]]));
-   const doc={...previous.document,...fields,id:date,data:date,rev:previous.revision+1,atualizado:new Date().toISOString()};
+   const doc:Json={...previous.document,...fields,id:date,data:date,rev:previous.revision+1,atualizado:new Date().toISOString()};
+   doc.avisos=reconcileConfirmations(previous.document,doc);
    const {data:updated,error:updateError}=await db.from('cultos')
     .update({document:doc,revision:doc.rev}).eq('workspace_id',wid).eq('date',date)
     .eq('revision',previous.revision).select('date');
