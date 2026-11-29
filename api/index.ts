@@ -1,6 +1,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { createClient } from '@supabase/supabase-js';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, randomBytes, createHash } from 'node:crypto';
+import { getAssignment, signature, expiry, response } from '../src/shared/assignments';
 
 type Json = Record<string, any>;
 const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '';
@@ -8,6 +9,7 @@ const anon = process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY
 const secret = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
 const db = url && secret ? createClient(url,secret,{auth:{persistSession:false,autoRefreshToken:false}}) : null;
 const auth = url && anon ? createClient(url,anon,{auth:{persistSession:false,autoRefreshToken:false}}) : null;
+const hash=(v:string)=>createHash('sha256').update(v,'utf8').digest('hex');
 const fail = (res:VercelResponse,status:number,message:string)=>res.status(status).json({error:message});
 const emailKey=(v:unknown)=>String(v||'').trim().toLowerCase();
 const validSunday=(v:string)=>/^\d{4}-\d{2}-\d{2}$/.test(v)&&!isNaN(Date.parse(v+'T12:00:00Z'))&&new Date(v+'T12:00:00Z').getUTCDay()===0;
@@ -48,8 +50,44 @@ export default async function handler(req:VercelRequest,res:VercelResponse){
  res.setHeader('Cache-Control','private,no-store');
  if(!db||!auth)return fail(res,503,'Banco e autenticação pendentes de configuração no painel da Vercel.');
  try{
-  const route=(req.url||'').split('?')[0].replace(/^\/api\/?/,'').replace(/^index\/?/,'');
+  const route=typeof req.query.route==='string'?req.query.route:(req.url||'').split('?')[0].replace(/^\/api\/?/,'').replace(/^index\/?/,'');
   if(route==='_healthcheck'&&req.method==='GET')return res.json({status:'ok'});
+
+  // GET never records a confirmation. Explicit POST action is required.
+  if(route==='confirmation/public'&&req.method==='POST'){
+   const b=(req.body||{}) as Json,token=String(b.token||'');
+   if(!sizeOk(b,4096)||!/^[0-9a-f]{64}$/.test(token))return fail(res,404,'Link inválido ou expirado.');
+   const action=b.action,answer=response(b.response);
+   if(action!=='lookup'&&action!=='respond')return fail(res,400,'Ação inválida.');
+   if(action==='respond'&&!answer)return fail(res,400,'Escolha uma resposta.');
+   const tokenHash=hash(token);
+   for(let attempt=0;attempt<3;attempt++){
+    const {data:link,error:le}=await db.from('confirmation_links').select('*').eq('token_hash',tokenHash).maybeSingle();
+    if(le)throw le;
+    if(!link||Date.parse(link.expires_at)<=Date.now())return fail(res,410,'Este link expirou ou foi substituído. Peça um novo ao responsável.');
+    const [record,config]=await Promise.all([
+     db.from('cultos').select('document,revision').eq('workspace_id',link.workspace_id).eq('date',link.cult_date).maybeSingle(),
+     db.from('configs').select('document').eq('workspace_id',link.workspace_id).maybeSingle()
+    ]);
+    if(record.error)throw record.error;if(config.error)throw config.error;
+    if(!record.data)return fail(res,410,'Este culto não está disponível.');
+    const p=getAssignment(record.data.document,link.assignment_key);
+    if(!p||hash(signature(p,config.data?.document?.contatos))!==link.signature)
+     return fail(res,410,'Sua escala mudou. Solicite um novo link.');
+    const current=record.data.document.avisos?.[p.key]||{};
+    const details={name:p.name,role:p.role,turn:p.turn,date:link.cult_date,status:response(current.status),
+     respondedAt:current.respondidoEm||null,expiresAt:link.expires_at};
+    if(action==='lookup')return res.json(details);
+    const {data:result,error:rpcError}=await db.rpc('record_volunteer_confirmation',{
+      p_hash:tokenHash,p_expected_revision:record.data.revision,p_response:answer});
+    if(rpcError)throw rpcError;
+    if(result?.error==='conflict')continue;
+    if(!result?.ok)return fail(res,410,'O link não está mais disponível.');
+    return res.json({...details,status:answer,respondedAt:result.at});
+   }
+   return fail(res,409,'O planejamento está sendo atualizado. Tente novamente.');
+  }
+
   const bearer=String(req.headers.authorization||'').match(/^Bearer (.+)$/);
   if(!bearer)return fail(res,401,'Entre com o Google para continuar.');
   const {data:{user},error:tokenError}=await auth.auth.getUser(bearer[1]);
@@ -61,6 +99,29 @@ export default async function handler(req:VercelRequest,res:VercelResponse){
   const method=req.method,body=(req.body||{}) as Json;
   if(route==='me'&&method==='GET')return res.json({user:{userId:user.id,email:user.email,name},role:{role:member.role},workspace:wid===user.id?'pessoal':'equipe'});
   if(route==='setup'&&method==='POST')return res.json({ok:true});
+
+  if(route==='confirmations/link'&&method==='POST'){
+   const date=String(body.date||''),key=String(body.key||'');
+   if(!validSunday(date)||!key||key.length>500||!sizeOk(body,4096))return fail(res,400,'Escala inválida.');
+   const expiresAt=expiry(date);
+   if(Date.parse(expiresAt)<=Date.now())return fail(res,400,'Não é possível emitir confirmação para um culto encerrado.');
+   const [record,config]=await Promise.all([
+    db.from('cultos').select('document').eq('workspace_id',wid).eq('date',date).maybeSingle(),
+    db.from('configs').select('document').eq('workspace_id',wid).maybeSingle()
+   ]);
+   if(record.error)throw record.error;if(config.error)throw config.error;
+   if(!record.data)return fail(res,404,'Culto não encontrado.');
+   const p=getAssignment(record.data.document,key);
+   if(!p)return fail(res,404,'Pessoa não encontrada na escala salva.');
+   const token=randomBytes(32).toString('hex');
+   const {error:le}=await db.from('confirmation_links').upsert({
+    token_hash:hash(token),workspace_id:wid,cult_date:date,assignment_key:p.key,role_id:p.roleId,turn:p.turn,
+    signature:hash(signature(p,config.data?.document?.contatos)),expires_at:expiresAt,created_at:new Date().toISOString()
+   },{onConflict:'workspace_id,cult_date,role_id,turn'});
+   if(le)throw le;
+   return res.json({token,expiresAt});
+  }
+
   if(route==='state'&&method==='GET'){
    const [cultos,config]=await Promise.all([
     db.from('cultos').select('document').eq('workspace_id',wid).order('date',{ascending:true}).limit(100),

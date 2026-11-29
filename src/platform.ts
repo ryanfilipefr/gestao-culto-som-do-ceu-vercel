@@ -10,6 +10,8 @@ export const auth={
   return user?{userId:user.id,email:user.email,name:user.user_metadata?.full_name||user.email}:null;
  },
  async signInWithRedirect(){
+  const invite=invitesClient.getPendingCode();
+  if(invite)sessionStorage.setItem('culto-invite',invite);
   const {error}=await supabase().auth.signInWithOAuth({provider:'google',options:{redirectTo:location.origin+location.pathname}});
   if(error)throw error;
  },
@@ -18,7 +20,7 @@ export const auth={
 async function call(method:string,url:string,body?:any){
  const {data:{session}}=await supabase().auth.getSession();
  if(!session?.access_token)throw Error('Entre com o Google.');
- const res=await fetch(url,{method,headers:{Authorization:'Bearer '+session.access_token,...(body===undefined?{}:{'Content-Type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)})});
+ const res=await fetch('/api/index?route='+encodeURIComponent(url.replace(/^\/api\//,'')),{method,headers:{Authorization:'Bearer '+session.access_token,...(body===undefined?{}:{'Content-Type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)})});
  const data=await res.json().catch(()=>({}));
  if(!res.ok)throw Error(data.error||data.message||'Falha de comunicação');
  return {data};
@@ -28,6 +30,6 @@ export const api={
  put:(u:string,b:any)=>call('PUT',u,b),delete:(u:string)=>call('DELETE',u)
 };
 export const invitesClient={
- getPendingCode:()=>new URLSearchParams(location.search).get('invite'),
- clearPendingCode:()=>{let url=new URL(location.href);url.searchParams.delete('invite');history.replaceState({},'',url.pathname+url.search+url.hash);}
+ getPendingCode:()=>new URLSearchParams(location.search).get('invite')||sessionStorage.getItem('culto-invite'),
+ clearPendingCode:()=>{sessionStorage.removeItem('culto-invite');let url=new URL(location.href);url.searchParams.delete('invite');history.replaceState({},'',url.pathname+url.search+url.hash);}
 };
