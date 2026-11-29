@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, auth, invitesClient } from './platform';
+import { assignments, ROLES, type Assignment } from './shared/assignments';
 import {
   CalendarDays,
   ListChecks,
@@ -25,26 +26,13 @@ import {
   ChevronRight,
   Trash2,
   MessageCircle,
+  Link2,
+  Copy,
   Mail,
   ShieldCheck,
 } from 'lucide-react';
 
 type AnyObj = Record<string, any>;
-const ROLES = [
-  ['gest', 'Gestão do culto'],
-  ['lidvol', 'Líder dos voluntários'],
-  ['abert', 'Boas-vindas e oração'],
-  ['louv', 'Louvor (ministros)'],
-  ['inter', 'Intercessão e ofertas'],
-  ['kidsr', 'Ministério Kids', 'kids'],
-  ['multi', 'Multimídia / telão'],
-  ['trans', 'Transmissão'],
-  ['som', 'Som / PA'],
-  ['luz', 'Iluminação'],
-  ['danca', 'Dança', 'danca'],
-  ['rec', 'Recepção'],
-  ['com', 'Recados / comunicação'],
-];
 const SONGS: [string, string, number, string?][] = [
   ['louvor', 'Louvor', 5],
   ['pos', 'Pós-apelo', 1],
@@ -161,7 +149,7 @@ const STEPS: [number, string, string, string][] = [
     'Conferir equipe e equipamentos e acompanhar o roteiro',
   ],
 ];
-const TABS = [
+const TABS: [string, string, typeof CalendarDays][] = [
   ['preencher', 'Preencher', CalendarDays],
   ['roteiro', 'Roteiro', FileText],
   ['avisos', 'Avisos', BellRing],
@@ -247,38 +235,7 @@ function schedule(c: AnyObj, turno: string) {
     };
   });
 }
-function people(c: AnyObj) {
-  const result: { key: string; name: string; role: string; turn: string; phone: string }[] = [];
-  ROLES.forEach(([role, label, cond]) => {
-    if (cond && c[cond] !== 'sim') return;
-    ['m', 'n'].forEach(turn => {
-      const name = String(c.escala?.[role]?.[turn] || '').trim();
-      if (!name) return;
-      const key = name + '|' + role + '|' + turn;
-      if (!result.some(p => p.key === key)) {
-        result.push({
-          key, name, role: label, turn,
-          phone: String(c.telefones?.[role]?.[turn] || '')
-        });
-      }
-    });
-  });
-  for (const r of c.funcoesExtras || []) {
-    if (!String(r.nome || '').trim()) continue;
-    for (const turn of ['m', 'n']) {
-      const name = String(r[turn] || '').trim();
-      if (!name) continue;
-      const key = name + '|' + r.id + '|' + turn;
-      if (!result.some(p => p.key === key)) {
-        result.push({
-          key, name, role: String(r.nome), turn,
-          phone: String(turn === 'm' ? r.telM || '' : r.telN || '')
-        });
-      }
-    }
-  }
-  return result;
-}
+const people = assignments;
 function msgRoster(c: AnyObj) {
   const title =
     '*CULTO · ' +
@@ -313,7 +270,7 @@ function msgRoster(c: AnyObj) {
     '\n\n*ESCALA*\n' +
     esc +
     (music ? '\n\n*MÚSICAS*\n' + music : '') +
-    '\n\nConfirme sua participação respondendo à mensagem da equipe.'
+    '\n\nConfirme sua participação pelo link individual enviado pelo responsável.'
   );
 }
 function pct(c: AnyObj) {
@@ -414,6 +371,9 @@ export default function App() {
   const [question, setQuestion] = useState('');
   const [answer, setAnswer] = useState('');
   const [aiBusy, setAiBusy] = useState(false);
+  const [linkBusy, setLinkBusy] = useState('');
+  const [share, setShare] = useState<{name:string;phone:string;email:string;message:string;url:string}|null>(null);
+  const [statusFilter,setStatusFilter] = useState<'all'|'pending'|'sim'|'nao'>('all');
 
   const isAdmin = role === 'owner' || role === 'admin';
   const loadState = useCallback(
@@ -475,14 +435,26 @@ export default function App() {
   }, [loadState]);
 
   useEffect(() => {
-    if (!role || dirty || cfgDirty) return;
-    const onFocus = () => {
-      void loadState(role === 'owner', date).catch(() => {});
+    if (!role || dirty || cfgDirty || busy) return;
+    let cancelled=false;
+    let inFlight=false;
+    const onFocus=async()=>{
+      if(cancelled||inFlight||document.visibilityState!=='visible')return;
+      inFlight=true;
+      try{
+        const response=await api.get('/api/state');
+        if(cancelled||dateRef.current!==date)return;
+        const cultos=(response.data.cultos||[]) as AnyObj[];
+        const selected=cultos.find(it=>it.data===date);
+        setData(cultos);setConfig(response.data.config);
+        setDraft(selected?structuredClone(selected):null);
+      }catch{ /* Preserve last saved data when offline. */ }
+      finally{inFlight=false;}
     };
-    window.addEventListener('focus', onFocus);
-    const periodic = window.setInterval(() => { if (document.visibilityState === 'visible') onFocus(); }, 90000);
-    return () => { window.removeEventListener('focus', onFocus); window.clearInterval(periodic); };
-  }, [role, dirty, cfgDirty, date, loadState]);
+    window.addEventListener('focus',onFocus);
+    const interval=window.setInterval(()=>void onFocus(),tab==='avisos'?15000:60000);
+    return()=>{cancelled=true;window.removeEventListener('focus',onFocus);window.clearInterval(interval);};
+  },[role,dirty,cfgDirty,busy,date,tab]);
 
   const c = draft;
   const allPeople = useMemo(() => (c ? people(c) : []), [c]);
@@ -720,6 +692,23 @@ export default function App() {
       setBusy(false);
     }
   }
+  async function prepareConfirmation(p:Assignment,message:string,phone:string,mail:string){
+    if(!c||linkBusy)return;
+    if(dirty||cfgDirty){setErrorText('Salve a escala e os contatos antes de preparar o link.');return;}
+    const targetDate=c.data;
+    try{
+      setLinkBusy(p.key);setErrorText('');
+      const {data:link}=await api.post('/api/confirmations/link',{date:targetDate,key:p.key});
+      if(dateRef.current!==targetDate)return;
+      const url=location.origin+location.pathname+'#confirmar='+encodeURIComponent(link.token);
+      setShare({name:p.name,phone,email:mail,url,message:message+'\n\nConfirme sua participação aqui (não precisa fazer login):\n'+url});
+    }catch(e){setErrorText('Falha ao preparar confirmação: '+String((e as Error).message||e));}
+    finally{setLinkBusy('');}
+  }
+  async function login(){
+    try{setErrorText('');await auth.signInWithRedirect();}
+    catch(e){setErrorText('Não foi possível entrar: '+String((e as Error).message||e));}
+  }
   async function requestAccess() {
     if (!who || accessBusy) return;
     setAccessBusy(true);
@@ -852,9 +841,9 @@ export default function App() {
           {!who ? (
             <button
               className="primary wide"
-              onClick={() => void auth.signInWithRedirect()}
+              onClick={() => void login()}
             >
-              Entrar com minha conta <ChevronRight size={18} />
+              Entrar com Google <ChevronRight size={18} />
             </button>
           ) : (
             <div className="empty-box">
@@ -873,7 +862,7 @@ export default function App() {
           )}
           {errorText && <div className="error">{errorText}</div>}
           <small>
-            Acesso exclusivo à equipe autorizada da Igreja Som do Céu.
+            Entre com Google para criar seu espaço privado. Para colaborar com outra equipe, receba um convite.
           </small>
         </div>
       </div>
@@ -926,7 +915,7 @@ export default function App() {
           ))}
           <div className="sidebar-foot">
             <ShieldCheck size={16} aria-hidden="true" />
-            <span>Acesso exclusivo da equipe</span>
+            <span>Seus dados ficam protegidos</span>
           </div>
         </div>
       </nav>
@@ -1488,6 +1477,7 @@ export default function App() {
                 <div className="stats-grid">
                   {[
                     ['Escalados', allPeople.length],
+                    ['Pendentes', allPeople.filter(p=>!c.avisos?.[p.key]?.status).length],
                     [
                       'Avisados',
                       allPeople.filter(p => c.avisos?.[p.key]?.avisado).length,
@@ -1542,13 +1532,24 @@ export default function App() {
                 <div className="panel">
                   <h3>Avisos individuais</h3>
                   <p className="muted">
-                    Cada contato recebe uma mensagem com a função, turno e
-                    chegada 20 minutos antes do início. Depois de enviar no WhatsApp ou e-mail, marque manualmente Avisado e salve. Abrir o link não significa envio confirmado.
+                    Prepare o link individual e compartilhe por WhatsApp, e-mail ou copie a mensagem.
+                    O voluntário responde sem login e o sistema registra a confirmação automaticamente.
+                    Abrir o WhatsApp não comprova o envio da mensagem. O link vence ao final do domingo.
                   </p>
+                  <div className="confirmation-filter">
+                    <label htmlFor="status-filter">Mostrar</label>
+                    <select id="status-filter" value={statusFilter} onChange={e=>setStatusFilter(e.target.value as typeof statusFilter)}>
+                      <option value="all">Todos os escalados</option>
+                      <option value="pending">Aguardando resposta</option>
+                      <option value="sim">Confirmados</option>
+                      <option value="nao">Não vão</option>
+                    </select>
+                    <span>{dirty||cfgDirty?'Salve para sincronizar novas respostas.':'Atualização automática a cada 15 segundos.'}</span>
+                  </div>
                   {!allPeople.length && (
                     <p>Ninguém escalado. Preencha a escala.</p>
                   )}
-                  {allPeople.map(p => {
+                  {allPeople.filter(p=>statusFilter==='all'||(statusFilter==='pending'?!c.avisos?.[p.key]?.status:c.avisos?.[p.key]?.status===statusFilter)).map(p => {
                     const ct = (config.contatos || []).find(
                       (x: AnyObj) =>
                         x.nome?.trim().toLowerCase() ===
@@ -1595,38 +1596,18 @@ export default function App() {
                             {p.role} · {p.turn === 'm' ? 'Manhã' : 'Noite'}
                           </span>
                           <div className="row-actions">
-                            {hasPhone(phone) ? (
-                              <a
-                                className="text-link"
-                                href={waLink(phone, msg)}
-                                target="_blank"
-                                rel="noreferrer"
-                              >
-                                <MessageCircle size={14} /> WhatsApp
-                              </a>
-                            ) : (
-                              <span className="missing">Sem WhatsApp</span>
-                            )}
-                            {ct?.email && (
-                              <a
-                                className="text-link"
-                                href={
-                                  'mailto:' +
-                                  encodeURIComponent(ct.email) +
-                                  '?subject=' +
-                                  encodeURIComponent(
-                                    'Escala do culto ' + formatDate(c.data)
-                                  ) +
-                                  '&body=' +
-                                  encodeURIComponent(msg)
-                                }
-                              >
-                                <Mail size={14} /> E-mail
-                              </a>
-                            )}
+                            <button type="button" className="primary confirmation-send" disabled={!!linkBusy||dirty||cfgDirty}
+                              onClick={()=>void prepareConfirmation(p,msg,phone,ct?.email||'')}>
+                              <Link2 size={15}/> {linkBusy===p.key?'Preparando…':'Enviar confirmação'}
+                            </button>
+                            {!hasPhone(phone)&&<span className="missing">Sem WhatsApp · copie o link</span>}
                           </div>
                         </div>
                         <div className="person-status">
+                          <div className={'response-label '+(status.status==='sim'?'confirmed':status.status==='nao'?'declined':'pending')}>
+                            {status.status==='sim'?'Confirmado':status.status==='nao'?'Não vai':'Aguardando resposta'}
+                            {status.origem==='voluntario'&&<small>Resposta pelo link{status.respondidoEm?' · '+new Date(status.respondidoEm).toLocaleString('pt-BR',{timeZone:'America/Bahia'}):''}</small>}
+                          </div>
                           <button
                             className={buttonClass(!!status.avisado)}
                             onClick={() =>
@@ -1645,6 +1626,7 @@ export default function App() {
                                 changeNested('avisos', p.key, {
                                   ...status,
                                   status: status.status === 'sim' ? '' : 'sim',
+                                  origem: 'manual', respondidoEm: new Date().toISOString(),
                                 })
                               }
                             >
@@ -1659,6 +1641,7 @@ export default function App() {
                                 changeNested('avisos', p.key, {
                                   ...status,
                                   status: status.status === 'nao' ? '' : 'nao',
+                                  origem: 'manual', respondidoEm: new Date().toISOString(),
                                 })
                               }
                             >
@@ -1740,6 +1723,8 @@ export default function App() {
                 </div>
               </div>
             )}
+          </>
+        )}
             {tab === 'contatos' && (
               <div className="stack">
                 <div className="panel">
@@ -1941,7 +1926,7 @@ export default function App() {
                 </div>
               </div>
             )}
-            {tab === 'pergunte' && (
+            {c && tab === 'pergunte' && (
               <div className="stack">
                 <div className="panel ai-panel">
                   <div className="ai-icon">
@@ -1989,14 +1974,26 @@ export default function App() {
                 </div>
               </div>
             )}
-          </>
-        )}
-        {!c && <div className="panel empty-cults">
+        {!c && !['contatos','equipe'].includes(tab) && <div className="panel empty-cults">
           <h3>Nenhum culto cadastrado</h3>
           <p className="muted">Crie o primeiro domingo para começar o planejamento, a escala e os avisos.</p>
           <button type="button" className="primary" onClick={() => void createCulto()} disabled={busy}>
             <Plus size={16} /> Criar culto
           </button>
+        </div>}
+        {share && <div className="confirm-overlay" onClick={()=>setShare(null)}>
+          <section className="confirm-dialog confirmation-dialog" role="dialog" aria-modal="true" aria-label="Enviar confirmação de presença" onClick={e=>e.stopPropagation()}>
+            <div className="section-title"><h3>Enviar para {share.name}</h3><button type="button" className="secondary" aria-label="Fechar" onClick={()=>setShare(null)}><X size={17}/></button></div>
+            <p>Link individual, válido até o fim do domingo. Gerar outro link substitui o anterior para essa função. Não encaminhe a terceiros.</p>
+            <pre className="message confirmation-message">{share.message}</pre>
+            <div className="row-actions confirmation-actions">
+              {hasPhone(share.phone)&&<a className="primary link-button" href={waLink(share.phone,share.message)} target="_blank" rel="noreferrer"><MessageCircle size={16}/> Abrir WhatsApp</a>}
+              {share.email&&<a className="secondary link-button" href={'mailto:'+encodeURIComponent(share.email)+'?subject='+encodeURIComponent('Confirme sua escala')+'&body='+encodeURIComponent(share.message)}><Mail size={16}/> E-mail</a>}
+              <button type="button" className="secondary" onClick={()=>void copyText(share.message)}><Copy size={16}/> Copiar mensagem</button>
+              <button type="button" className="secondary" onClick={()=>void copyText(share.url)}><Link2 size={16}/> Copiar link</button>
+            </div>
+            <p className="muted">A resposta será registrada quando o voluntário escolher uma opção. Marque Avisado após realmente enviar a mensagem.</p>
+          </section>
         </div>}
         {deleteTarget && <div className="confirm-overlay" role="presentation">
           <div className="confirm-dialog" role="dialog" aria-modal="true" aria-label="Confirmar exclusão do culto">
@@ -2032,7 +2029,7 @@ export default function App() {
             {dirty || cfgDirty
               ? '● Alterações pendentes — salve antes de sair'
               : '✓ Dados sincronizados após salvar'}{' '}
-            · Acesso restrito
+            · Dados protegidos
           </span>
         </footer>
       </main>

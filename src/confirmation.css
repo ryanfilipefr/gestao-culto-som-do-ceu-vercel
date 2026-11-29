@@ -1,0 +1,27 @@
+.confirmation-filter{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:18px 0}
+.confirmation-filter label{font-weight:650;font-size:12px;color:#675561}
+.confirmation-filter select{width:auto;min-width:180px}
+.confirmation-filter span{font-size:12px;color:#665d65}
+.confirmation-send{font-size:13px;padding:8px 11px;min-height:44px}
+.response-label{font-size:12px;font-weight:750;margin-bottom:8px;padding:6px 0;color:#685b63}
+.response-label.confirmed{color:#17633d}.response-label.declined{color:#a12646}
+.response-label small{display:block;color:#6b5d65;font-weight:400;margin-top:4px}
+.confirmation-dialog{max-height:88vh;overflow:auto;width:min(100%,580px)}
+.confirmation-message{max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}
+.confirmation-actions .primary,.confirmation-actions .secondary{flex:1;white-space:normal}
+.volunteer-confirmation{min-height:100vh;min-height:100dvh;background:#f8f5f7;display:grid;place-items:center;padding:22px}
+.volunteer-card{width:min(100%,480px);background:white;border:1px solid #e8dce3;border-radius:18px;padding:30px;box-shadow:0 10px 36px #42243e12}
+.volunteer-card .brand-mark{width:48px;height:48px;margin-bottom:24px}
+.volunteer-card h1{font-size:26px;line-height:1.2;color:#39293a;margin:10px 0 18px;letter-spacing:-.04em}
+.volunteer-card p{font-size:15px;color:#4b4149;line-height:1.5}
+.volunteer-info,.volunteer-result{display:flex;align-items:center;gap:14px;padding:16px;background:#f7eff3;border:1px solid #eee2e8;border-radius:12px;margin:18px 0;color:#782d50}
+.volunteer-info div,.volunteer-result div{display:flex;flex-direction:column;gap:5px}
+.volunteer-info span,.volunteer-result span{font-size:13px;color:#665d65}
+.volunteer-result.confirmed{color:#17633d;background:#edf7f1;border-color:#d3eadb}
+.volunteer-result.declined{color:#8a3550;background:#fbf0f3;border-color:#eedbe1}
+.volunteer-buttons{display:grid;gap:10px;margin:18px 0 20px}
+.volunteer-buttons button{width:100%;min-height:52px}
+.volunteer-card small{display:block;color:#665d65;line-height:1.5;margin-bottom:20px;font-size:12px}
+.volunteer-card a{font-size:12px}
+@media(max-width:620px){.volunteer-card{padding:24px 20px}.confirmation-dialog{padding:20px}}
+@media print{.confirmation-filter,.confirmation-dialog,.volunteer-confirmation{display:none!important}}
