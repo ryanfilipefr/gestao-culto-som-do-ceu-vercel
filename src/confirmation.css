@@ -25,3 +25,9 @@
 .volunteer-card a{font-size:12px}
 @media(max-width:620px){.volunteer-card{padding:24px 20px}.confirmation-dialog{padding:20px}}
 @media print{.confirmation-filter,.confirmation-dialog,.volunteer-confirmation{display:none!important}}
+
+.pdf-actions{display:flex;align-items:flex-end;flex-wrap:wrap;gap:8px;max-width:420px}
+.pdf-actions label,.pdf-actions small{flex-basis:100%;font-size:12px;color:#675561}
+.pdf-actions label{font-weight:650}.pdf-actions select{flex:1;min-width:140px;max-width:210px}
+@media(max-width:620px){.pdf-actions{width:100%;max-width:none}.pdf-actions .primary,.pdf-actions .secondary{flex:1;white-space:normal}}
+@media print{.pdf-actions{display:none!important}}

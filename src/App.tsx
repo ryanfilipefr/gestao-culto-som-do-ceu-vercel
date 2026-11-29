@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, auth, invitesClient } from './platform';
 import { assignments, ROLES, type Assignment } from './shared/assignments';
+import { createRoteiroPdf, type RoteiroDocument } from './pdf/roteiro';
 import {
   CalendarDays,
   ListChecks,
@@ -374,6 +375,8 @@ export default function App() {
   const [linkBusy, setLinkBusy] = useState('');
   const [share, setShare] = useState<{name:string;phone:string;email:string;message:string;url:string}|null>(null);
   const [statusFilter,setStatusFilter] = useState<'all'|'pending'|'sim'|'nao'>('all');
+  const [pdfMode,setPdfMode] = useState<'m'|'n'|'both'>('both');
+  const [pdfBusy,setPdfBusy] = useState(false);
 
   const isAdmin = role === 'owner' || role === 'admin';
   const loadState = useCallback(
@@ -692,6 +695,66 @@ export default function App() {
       setBusy(false);
     }
   }
+  function exportRoteiro(openForPrint=false){
+    if(!c||pdfBusy)return;
+    if(dirty||cfgDirty){setErrorText('Salve as alterações antes de gerar o roteiro.');return;}
+    setPdfBusy(true);setErrorText('');
+    try{
+      const operational:Record<string,string>={
+        boasvindas:'Acolher visitantes e famílias, compartilhar um versículo breve, orar e entregar o microfone.',
+        intercessao:'Convidar à oração, escolher 3 ou 4 alvos e fazer a transição para ofertas.',
+        ofertas:'Apresentar PIX, QR Code e maquininha. Lembrar a transmissão e orar pelas ofertas.',
+      };
+      const selected=pdfMode==='both'?(['m','n'] as const):[pdfMode];
+      const missingInformation=!c.titulo||!c.pregador||!c.tipo||!c.ceia||!c.kids||!c.danca||
+        selected.some(t=>!((t==='m'?c.preM:c.preN)||'').match(/^([01]\d|2[0-3]):[0-5]\d$/)||
+          schedule(c,t).some(m=>m.mins>0&&!m.person));
+      const data:RoteiroDocument={
+        date:formatDate(c.data),isoDate:c.data,title:String(c.titulo||'').trim(),
+        preacher:String(c.pregador||'').trim(),series:c.tipo==='serie'?String(c.serie||'').trim():'',
+        notes:String(c.obs||'').trim(),draft:!!missingInformation,
+        turns:selected.map(t=>{
+          const rows=schedule(c,t);
+          const assigned=new Set(rows.filter(r=>r.person).map(r=>r.role));
+          const start=String((t==='m'?c.preM:c.preN)||'');
+          const validStart=/^([01]\d|2[0-3]):[0-5]\d$/.test(start);
+          const turn=t==='m'?'Manhã':'Noite';
+          return {
+            label:turn.toUpperCase(),start:validStart?start:'',end:validStart?addMin(start,elapsed(c)):'',
+            arrival:validStart?arrivalTime(c,t):'a definir',
+            rows:rows.map(m=>{
+              const key=m.id==='posapelo'?'pos':m.id==='encerramento'?'fim':m.id;
+              return {
+                time:m.time,minutes:m.mins,moment:m.name,person:m.person||'A definir',
+                songs:(Array.isArray(c.musicas?.[key])?c.musicas[key]:[]).map((v:unknown)=>String(v||'').trim()).filter(Boolean),
+                directions:[operational[m.id],TECH_CUES[m.id]?.[0]?'Telão: '+TECH_CUES[m.id][0]:'',TECH_CUES[m.id]?.[1]?'Técnica: '+TECH_CUES[m.id][1]:''].filter(Boolean)
+              };
+            }),
+            support:allPeople.filter(p=>p.turn===t&&!assigned.has(p.roleId)).map(p=>({role:p.role,name:p.name}))
+          };
+        })
+      };
+      const pdf=createRoteiroPdf(data);
+      const suffix=pdfMode==='both'?'manha-e-noite':pdfMode==='m'?'manha':'noite';
+      if(openForPrint){
+        // Abrir o PDF real em uma nova aba para imprimir pelo visualizador.
+        const url=pdf.output('bloburl');
+        const opened=window.open(String(url),'_blank');
+        if(!opened){
+          pdf.save('Roteiro-Som-do-Ceu-'+c.data+'-'+suffix+'.pdf');
+          setNotice('O navegador bloqueou a nova aba. O PDF foi baixado para impressão.');
+        }else{
+          try{opened.opener=null;}catch{}
+          setNotice('PDF aberto. Use a opção de impressão do visualizador.');
+        }
+      }else{
+        pdf.save('Roteiro-Som-do-Ceu-'+c.data+'-'+suffix+'.pdf');
+        setNotice('PDF gerado.');
+      }
+    }catch(e){setErrorText('Não foi possível gerar o PDF: '+String((e as Error).message||e));}
+    finally{setPdfBusy(false);}
+  }
+
   async function prepareConfirmation(p:Assignment,message:string,phone:string,mail:string){
     if(!c||linkBusy)return;
     if(dirty||cfgDirty){setErrorText('Salve a escala e os contatos antes de preparar o link.');return;}
@@ -1322,12 +1385,21 @@ export default function App() {
                       · {elapsed(c)} minutos
                     </p>
                   </div>
-                  <button
-                    className="secondary no-print"
-                    onClick={() => window.print()}
-                  >
-                    <Printer size={16} /> Imprimir / salvar PDF
-                  </button>
+                  <div className="pdf-actions no-print">
+                    <label htmlFor="pdf-mode">Roteiro para</label>
+                    <select id="pdf-mode" value={pdfMode} onChange={e=>setPdfMode(e.target.value as 'm'|'n'|'both')}>
+                      <option value="both">Manhã e noite</option>
+                      <option value="m">Somente manhã</option>
+                      <option value="n">Somente noite</option>
+                    </select>
+                    <button type="button" className="primary" onClick={()=>exportRoteiro()} disabled={pdfBusy||dirty||cfgDirty}>
+                      <Download size={17}/> Baixar PDF
+                    </button>
+                    <button type="button" className="secondary" onClick={()=>exportRoteiro(true)} disabled={pdfBusy||dirty||cfgDirty}>
+                      <Printer size={16}/> Visualizar / imprimir
+                    </button>
+                    {(dirty||cfgDirty)&&<small>Salve as alterações para gerar o roteiro atualizado.</small>}
+                  </div>
                 </div>
                 <div className="turn-control no-print">
                   {(['m', 'n'] as const).map(t => (
