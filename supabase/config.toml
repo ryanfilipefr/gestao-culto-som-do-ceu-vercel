@@ -1,0 +1,3 @@
+[functions.gestao-culto-api]
+verify_jwt = false
+# Private routes verify a user JWT with Supabase Auth; volunteer links validate a scoped token.

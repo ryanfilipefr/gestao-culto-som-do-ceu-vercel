@@ -15,11 +15,17 @@ export const auth={
   const {error}=await supabase().auth.signInWithOAuth({provider:'google',options:{redirectTo:location.origin+location.pathname}});
   if(error)throw error;
  },
+ async signInWithEmail(email:string){
+  const invite=invitesClient.getPendingCode();
+  if(invite)sessionStorage.setItem('culto-invite',invite);
+  const {error}=await supabase().auth.signInWithOtp({email:email.trim(),options:{emailRedirectTo:location.origin+location.pathname,shouldCreateUser:true}});
+  if(error)throw error;
+ },
  async signOut(){const {error}=await supabase().auth.signOut();if(error)throw error;}
 };
 async function call(method:string,url:string,body?:any){
  const {data:{session}}=await supabase().auth.getSession();
- if(!session?.access_token)throw Error('Entre com o Google.');
+ if(!session?.access_token)throw Error('Entre na sua conta.');
  const res=await fetch('/api/index?route='+encodeURIComponent(url.replace(/^\/api\//,'')),{method,headers:{Authorization:'Bearer '+session.access_token,...(body===undefined?{}:{'Content-Type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)})});
  const data=await res.json().catch(()=>({}));
  if(!res.ok)throw Object.assign(Error(data.error||data.message||'Falha de comunicação'),{status:res.status});

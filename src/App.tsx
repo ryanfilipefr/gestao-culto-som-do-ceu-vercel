@@ -320,6 +320,9 @@ export default function App() {
   const [initializing, setInitializing] = useState(true);
   const [errorText, setErrorText] = useState('');
   const [notice, setNotice] = useState('');
+  const [loginEmail, setLoginEmail] = useState('');
+  const [emailBusy, setEmailBusy] = useState(false);
+  const googleEnabled = import.meta.env.VITE_GOOGLE_LOGIN_ENABLED === 'true';
   const [data, setData] = useState<AnyObj[]>([]);
   const [config, setConfig] = useState<AnyObj>({
     contatos: [],
@@ -781,6 +784,15 @@ export default function App() {
     try{setErrorText('');await auth.signInWithRedirect();}
     catch(e){setErrorText('Não foi possível entrar: '+String((e as Error).message||e));}
   }
+  async function loginEmailLink(){
+    if(emailBusy||!loginEmail.trim())return;
+    setEmailBusy(true);setErrorText('');setNotice('');
+    try{
+      await auth.signInWithEmail(loginEmail);
+      setNotice('Confira sua caixa de entrada e o spam. Abra o link de acesso no mesmo navegador.');
+    }catch(e){setErrorText('Não foi possível enviar o link: '+String((e as Error).message||e));}
+    finally{setEmailBusy(false);}
+  }
   function leave() {
     void auth.signOut().then(() => {
       setWho(null);
@@ -898,12 +910,17 @@ export default function App() {
             <span>Dados privados</span>
           </div>
           {!who ? (
-            <button
-              className="primary wide"
-              onClick={() => void login()}
-            >
-              Entrar com Google <ChevronRight size={18} />
-            </button>
+            <>
+              <form className="stack" onSubmit={e=>{e.preventDefault();void loginEmailLink();}}>
+                <div className="field">
+                  <label htmlFor="login-email">E-mail</label>
+                  <input id="login-email" type="email" autoComplete="email" placeholder="seu@email.com" value={loginEmail} onChange={e=>setLoginEmail(e.target.value)} required disabled={emailBusy}/>
+                </div>
+                <button className="primary wide" type="submit" disabled={emailBusy}>{emailBusy?'Enviando…':'Receber link de acesso'} <Mail size={18}/></button>
+              </form>
+              {googleEnabled?<button className="secondary wide" onClick={()=>void login()}>Entrar com Google <ChevronRight size={18}/></button>:<small>Login Google em configuração. O envio de e-mail está sujeito aos limites do serviço de autenticação.</small>}
+              {notice && <p role="status">{notice}</p>}
+            </>
           ) : (
             <div className="empty-box">
               <ShieldCheck />
@@ -917,7 +934,7 @@ export default function App() {
           )}
           {errorText && <div className="error">{errorText}</div>}
           <small>
-            Entre com Google para criar seu espaço privado. Para colaborar com outra equipe, receba um convite.
+            Entre para criar seu espaço privado. Para colaborar com outra equipe, receba um convite.
           </small>
         </div>
       </div>
